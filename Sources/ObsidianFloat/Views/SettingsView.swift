@@ -175,8 +175,6 @@ struct SettingsView: View {
             }
 
             Section("浮窗与编辑器") {
-                Toggle("默认窗口置顶（可覆盖普通窗口与全屏应用）", isOn: $settings.isPinned)
-
                 HStack {
                     Text("窗口透明度")
                     Slider(value: $settings.windowOpacity, in: 0.45...1.0, step: 0.02)
@@ -198,7 +196,6 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("• ⌘↩：快速追加模式下写入笔记")
                     Text("• ⌘⇧M（或全局 ⌃⌥M）：收起 / 展开到屏幕边缘")
-                    Text("• ⌘\\：放大 / 还原浮窗尺寸")
                     Text("• ⌘O / ⌘P：打开笔记快速切换器 / 新建笔记")
                     Text("• ⌘T：插入当前时间戳")
                     Text("• ⌘⇧L：切换当前行待办复选框 [ ] / [x]")

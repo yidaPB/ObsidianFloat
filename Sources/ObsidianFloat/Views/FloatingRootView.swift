@@ -102,9 +102,9 @@ struct FloatingRootView: View {
                 bottomBar
             }
 
-            if let toast = appState.toastMessage {
-                VStack {
-                    Spacer()
+            VStack {
+                Spacer()
+                if let toast = appState.toastMessage {
                     HStack(spacing: 6) {
                         Image(systemName: appState.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .foregroundStyle(appState.toastIsError ? Color.orange : Color.green)
@@ -118,14 +118,22 @@ struct FloatingRootView: View {
                     .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
                     .padding(.bottom, 48)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .onTapGesture {
+                        appState.dismissToast()
+                    }
                 }
-                .animation(.easeOut(duration: 0.18), value: appState.toastMessage)
-                .allowsHitTesting(false)
             }
+            .animation(.easeOut(duration: 0.18), value: appState.toastMessage)
 
             if appState.showQuickSwitcher {
                 QuickSwitcherOverlay()
                     .environmentObject(appState)
+            }
+
+            if appState.showVaultOnboarding {
+                VaultOnboardingOverlay()
+                    .environmentObject(appState)
+                    .environmentObject(settings)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -201,8 +209,19 @@ struct FloatingRootView: View {
                     }
                 }
 
-                // Right window controls
+                // Right window controls: Settings -> Opacity -> Collapse (aligned with Expand in collapsed pill)
                 HStack(spacing: 3) {
+                    Button {
+                        appState.onOpenSettingsRequested?()
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 12))
+                            .frame(width: 24, height: 24)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("设置 (⌘,)")
+
                     Button {
                         showOpacityPopover.toggle()
                     } label: {
@@ -230,52 +249,15 @@ struct FloatingRootView: View {
                     }
 
                     Button {
-                        settings.isPinned.toggle()
-                    } label: {
-                        Image(systemName: settings.isPinned ? "pin.fill" : "pin.slash")
-                            .font(.system(size: 11.5))
-                            .frame(width: 24, height: 24)
-                            .foregroundStyle(settings.isPinned ? Color.accentColor : Color.secondary)
-                            .background(
-                                settings.isPinned ? Color.accentColor.opacity(0.14) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 5)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(settings.isPinned ? "已置顶（点击取消置顶）" : "点击置顶浮窗")
-
-                    Button {
-                        appState.onToggleZoomRequested?()
-                    } label: {
-                        Image(systemName: appState.isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 11.5))
-                            .frame(width: 24, height: 24)
-                            .foregroundStyle(appState.isZoomed ? Color.accentColor : Color.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help(appState.isZoomed ? "还原浮窗大小 (⌘\\)" : "放大浮窗 (⌘\\)")
-
-                    Button {
                         appState.onToggleCollapseRequested?()
                     } label: {
-                        Image(systemName: "sidebar.right")
-                            .font(.system(size: 12))
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 11))
                             .frame(width: 24, height: 24)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("收起 / 展开边缘条 (⌘⇧M，全局 ⌃⌥M)")
-
-                    Button {
-                        appState.onOpenSettingsRequested?()
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 12))
-                            .frame(width: 24, height: 24)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("设置 (⌘,)")
+                    .help("收起边缘条 (⌘⇧M，全局 ⌃⌥M)")
                 }
             }
             .padding(.horizontal, 10)

@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install create-dmg
         run: brew install create-dmg
@@ -36,24 +36,32 @@ jobs:
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          body: |
-            ## ObsidianFloat macOS 通用版（Apple Silicon + Intel，macOS 14+）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES_FILE="$(mktemp)"
+          cat << 'EOF' > "$NOTES_FILE"
+          ## ObsidianFloat macOS 通用版（Apple Silicon + Intel，macOS 14+）
 
-            ### 安装与首次打开
-            1. 下载 `.dmg`（推荐）或 `.zip`，将 `ObsidianFloat.app` 拖入 **应用程序（Applications）**。
-            2. 若首次打开提示“无法验证开发者”或“已损坏”，在终端执行一次放行命令即可：
-               ```bash
-               xattr -cr /Applications/ObsidianFloat.app && open /Applications/ObsidianFloat.app
-               ```
+          ### 安装与首次打开
+          1. 下载 `.dmg`（推荐）或 `.zip`，将 `ObsidianFloat.app` 拖入 **应用程序（Applications）**。
+          2. 若首次打开提示“无法验证开发者”或“已损坏”，在终端执行一次放行命令即可：
+             ```bash
+             xattr -cr /Applications/ObsidianFloat.app && open /Applications/ObsidianFloat.app
+             ```
 
-            ### 默认快捷键
-            - `⌥⇧Space`：全局显示 / 隐藏浮窗
-            - `⌃⌥M`：全局折叠 / 展开边缘条（浮窗内 `⌘⇧M`）
-            - `⌘\`：放大 / 还原浮窗尺寸
-          files: |
-            dist/*.dmg
-            dist/*.zip
-            dist/SHA256SUMS.txt
+          ### 默认快捷键
+          - `⌥⇧Space`：全局显示 / 隐藏浮窗
+          - `⌃⌥M`：全局折叠 / 展开边缘条（浮窗内 `⌘⇧M`）
+          - `⌘\`：放大 / 还原浮窗尺寸
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.dmg dist/*.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/*.dmg dist/*.zip dist/SHA256SUMS.txt \
+              --title "$TAG" \
+              --notes-file "$NOTES_FILE" \
+              --generate-notes
+          fi

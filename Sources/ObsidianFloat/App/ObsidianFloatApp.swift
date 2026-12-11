@@ -43,9 +43,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.onToggleCollapseRequested = { [weak self] in
             self?.windowController.toggleCollapsed()
         }
-        state.onToggleZoomRequested = { [weak self] in
-            self?.windowController.toggleZoom()
-        }
         state.onHideWindowRequested = { [weak self] in
             self?.windowController.hidePanel()
         }
@@ -160,13 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         toggleItem.target = self
         menu.addItem(toggleItem)
 
-        let collapseItem = NSMenuItem(title: "折叠 / 展开边缘条", action: #selector(menuToggleCollapse), keyEquivalent: "")
+        let collapseItem = NSMenuItem(title: "收起 / 展开边缘条", action: #selector(menuToggleCollapse), keyEquivalent: "")
         collapseItem.target = self
         menu.addItem(collapseItem)
-
-        let zoomItem = NSMenuItem(title: "放大 / 还原浮窗", action: #selector(menuToggleZoom), keyEquivalent: "")
-        zoomItem.target = self
-        menu.addItem(zoomItem)
 
         menu.addItem(.separator())
 
@@ -203,13 +196,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             windowController.toggleCollapsed()
         }
-    }
-
-    @objc private func menuToggleZoom() {
-        if !windowController.panel.isVisible {
-            windowController.showAndFocus()
-        }
-        windowController.toggleZoom()
     }
 
     @objc private func menuQuickCapture() {

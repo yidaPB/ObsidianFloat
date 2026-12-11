@@ -113,6 +113,8 @@ struct MarkdownTextView: NSViewRepresentable {
 
         private let autocompleteController = AutocompleteWindowController()
         private var currentReplaceRange: NSRange?
+        private var lastTextLength: Int = 0
+        private var lastAutocompleteCheck: (location: Int, length: Int, prefix: String)?
         nonisolated(unsafe) private var focusObserver: NSObjectProtocol?
         nonisolated(unsafe) private var timestampObserver: NSObjectProtocol?
 
@@ -152,18 +154,28 @@ struct MarkdownTextView: NSViewRepresentable {
             guard !isProgrammaticUpdate, let textView else { return }
             guard !textView.hasMarkedText() else { return }
 
-            parent.text = textView.string
-            applyHighlighting(to: textView, fontSize: parent.fontSize)
-            updateAutocomplete(for: textView)
+            let newString = textView.string
+            let newLen = (newString as NSString).length
+            let delta = abs(newLen - lastTextLength)
+            lastTextLength = newLen
+
+            parent.text = newString
+            if delta > 64 {
+                applyHighlighting(to: textView, fontSize: parent.fontSize, targetRange: nil)
+            } else {
+                applyHighlighting(to: textView, fontSize: parent.fontSize, targetRange: textView.selectedRange())
+            }
+            updateAutocomplete(for: textView, force: true)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isProgrammaticUpdate, let textView else { return }
             guard !textView.hasMarkedText() else {
+                lastAutocompleteCheck = nil
                 autocompleteController.hide()
                 return
             }
-            updateAutocomplete(for: textView)
+            updateAutocomplete(for: textView, force: false)
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -442,34 +454,39 @@ struct MarkdownTextView: NSViewRepresentable {
 
         // MARK: - List Continuation & Indentation
 
+        private static let listPrefixPatterns: [(regex: NSRegularExpression, nextPrefix: (String) -> String)] = [
+            (try! NSRegularExpression(pattern: #"^(\s*)- \[[ xX]\] (.*)$"#), { indent in "\(indent)- [ ] " }),
+            (try! NSRegularExpression(pattern: #"^(\s*)- (.*)$"#), { indent in "\(indent)- " }),
+            (try! NSRegularExpression(pattern: #"^(\s*)\* (.*)$"#), { indent in "\(indent)* " }),
+            (try! NSRegularExpression(pattern: #"^(\s*)> (.*)$"#), { indent in "\(indent)> " })
+        ]
+        private static let numberedListRegex = try! NSRegularExpression(pattern: #"^(\s*)(\d+)\. (.*)$"#)
+
         private func handleListContinuation(in textView: NSTextView) -> Bool {
             let sel = textView.selectedRange()
             guard sel.length == 0 else { return false }
             let ns = textView.string as NSString
             let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
-            let lineContent = ns.substring(with: lineRange).replacingOccurrences(of: "\n", with: "")
+            let rawLine = ns.substring(with: lineRange)
+            let hasNewline = rawLine.hasSuffix("\n")
+            let lineContent = hasNewline ? String(rawLine.dropLast()) : rawLine
+            let nsLine = lineContent as NSString
+            let offsetInLine = sel.location - lineRange.location
 
-            let prefixPatterns: [(regex: String, nextPrefix: (String) -> String)] = [
-                (#"^(\s*)- \[[ xX]\] (.*)$"#, { indent in "\(indent)- [ ] " }),
-                (#"^(\s*)- (.*)$"#, { indent in "\(indent)- " }),
-                (#"^(\s*)\* (.*)$"#, { indent in "\(indent)* " }),
-                (#"^(\s*)> (.*)$"#, { indent in "\(indent)> " })
-            ]
-
-            for (pattern, makeNext) in prefixPatterns {
-                if let regex = try? NSRegularExpression(pattern: pattern),
-                   let match = regex.firstMatch(in: lineContent, range: NSRange(location: 0, length: (lineContent as NSString).length)) {
-                    let indent = (lineContent as NSString).substring(with: match.range(at: 1))
-                    let body = (lineContent as NSString).substring(with: match.range(at: 2))
+            for (regex, makeNext) in Self.listPrefixPatterns {
+                if let match = regex.firstMatch(in: lineContent, range: NSRange(location: 0, length: nsLine.length)) {
+                    let indent = nsLine.substring(with: match.range(at: 1))
+                    let bodyRange = match.range(at: 2)
+                    let body = nsLine.substring(with: bodyRange)
                     if body.trimmingCharacters(in: .whitespaces).isEmpty {
                         // Exit list: clear current empty prefix
-                        let replaceRange = NSRange(location: lineRange.location, length: (lineContent as NSString).length)
+                        let replaceRange = NSRange(location: lineRange.location, length: nsLine.length)
                         if textView.shouldChangeText(in: replaceRange, replacementString: "") {
                             textView.replaceCharacters(in: replaceRange, with: "")
                             textView.didChangeText()
                         }
                         return true
-                    } else if sel.location == lineRange.location + (lineContent as NSString).length {
+                    } else if offsetInLine >= bodyRange.location {
                         let insertion = "\n" + makeNext(indent)
                         if textView.shouldChangeText(in: sel, replacementString: insertion) {
                             textView.replaceCharacters(in: sel, with: insertion)
@@ -480,13 +497,12 @@ struct MarkdownTextView: NSViewRepresentable {
                 }
             }
 
-            // Numbered list: 1. item
-            if let numRegex = try? NSRegularExpression(pattern: #"^(\s*)(\d+)\. (.*)$"#),
-               let match = numRegex.firstMatch(in: lineContent, range: NSRange(location: 0, length: (lineContent as NSString).length)) {
-                let nsLine = lineContent as NSString
+            // Numbered list: 1. item (supports mid-line split + auto-renumbering subsequent items)
+            if let match = Self.numberedListRegex.firstMatch(in: lineContent, range: NSRange(location: 0, length: nsLine.length)) {
                 let indent = nsLine.substring(with: match.range(at: 1))
                 let num = Int(nsLine.substring(with: match.range(at: 2))) ?? 1
-                let body = nsLine.substring(with: match.range(at: 3))
+                let bodyRange = match.range(at: 3)
+                let body = nsLine.substring(with: bodyRange)
                 if body.trimmingCharacters(in: .whitespaces).isEmpty {
                     let replaceRange = NSRange(location: lineRange.location, length: nsLine.length)
                     if textView.shouldChangeText(in: replaceRange, replacementString: "") {
@@ -494,10 +510,46 @@ struct MarkdownTextView: NSViewRepresentable {
                         textView.didChangeText()
                     }
                     return true
-                } else if sel.location == lineRange.location + nsLine.length {
-                    let insertion = "\n\(indent)\(num + 1). "
-                    if textView.shouldChangeText(in: sel, replacementString: insertion) {
-                        textView.replaceCharacters(in: sel, with: insertion)
+                } else if offsetInLine >= bodyRange.location {
+                    let newPrefix = "\n\(indent)\(num + 1). "
+                    let tailOnCurrentLine = nsLine.substring(from: offsetInLine)
+                    let currentLineEnd = lineRange.location + lineRange.length
+
+                    // Collect consecutive numbered list items with the same indent to renumber them
+                    var scanPos = currentLineEnd
+                    var expectedNum = num + 2
+                    var renumberedTail = ""
+                    var extendedEnd = currentLineEnd
+
+                    while scanPos < ns.length {
+                        let nextLineRange = ns.lineRange(for: NSRange(location: scanPos, length: 0))
+                        let nextRaw = ns.substring(with: nextLineRange)
+                        let nextHasNL = nextRaw.hasSuffix("\n")
+                        let nextContent = nextHasNL ? String(nextRaw.dropLast()) : nextRaw
+                        let nextNS = nextContent as NSString
+
+                        guard let nextMatch = Self.numberedListRegex.firstMatch(
+                            in: nextContent,
+                            range: NSRange(location: 0, length: nextNS.length)
+                        ) else {
+                            break
+                        }
+                        let nextIndent = nextNS.substring(with: nextMatch.range(at: 1))
+                        guard nextIndent == indent else { break }
+
+                        let nextBody = nextNS.substring(with: nextMatch.range(at: 3))
+                        renumberedTail += "\(indent)\(expectedNum). \(nextBody)" + (nextHasNL ? "\n" : "")
+                        expectedNum += 1
+                        extendedEnd = nextLineRange.location + nextLineRange.length
+                        scanPos = extendedEnd
+                    }
+
+                    let replaceRange = NSRange(location: sel.location, length: extendedEnd - sel.location)
+                    let replacement = newPrefix + tailOnCurrentLine + (hasNewline ? "\n" : "") + renumberedTail
+                    if textView.shouldChangeText(in: replaceRange, replacementString: replacement) {
+                        textView.replaceCharacters(in: replaceRange, with: replacement)
+                        let newCaret = sel.location + (newPrefix as NSString).length
+                        textView.setSelectedRange(NSRange(location: newCaret, length: 0))
                         textView.didChangeText()
                     }
                     return true
@@ -554,9 +606,10 @@ struct MarkdownTextView: NSViewRepresentable {
 
         // MARK: - Autocomplete
 
-        private func updateAutocomplete(for textView: NSTextView) {
+        private func updateAutocomplete(for textView: NSTextView, force: Bool) {
             let sel = textView.selectedRange()
             guard sel.length == 0 else {
+                lastAutocompleteCheck = nil
                 autocompleteController.hide()
                 return
             }
@@ -565,10 +618,16 @@ struct MarkdownTextView: NSViewRepresentable {
             let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
             let prefixLen = sel.location - lineRange.location
             guard prefixLen > 0 else {
+                lastAutocompleteCheck = nil
                 autocompleteController.hide()
                 return
             }
             let prefix = ns.substring(with: NSRange(location: lineRange.location, length: prefixLen))
+            if !force, let last = lastAutocompleteCheck,
+               last.location == sel.location && last.length == ns.length && last.prefix == prefix {
+                return
+            }
+            lastAutocompleteCheck = (sel.location, ns.length, prefix)
 
             // 1. Check [[wikilink
             if let openRange = prefix.range(of: "[[", options: .backwards) {
@@ -612,8 +671,18 @@ struct MarkdownTextView: NSViewRepresentable {
                 return
             }
             currentReplaceRange = replaceRange
+            let selLoc = textView.selectedRange().location
             var actual = NSRange()
-            let screenRect = textView.firstRect(forCharacterRange: NSRange(location: textView.selectedRange().location, length: 0), actualRange: &actual)
+            var screenRect = textView.firstRect(forCharacterRange: NSRange(location: selLoc, length: 0), actualRange: &actual)
+            if screenRect == .zero && selLoc > 0 {
+                screenRect = textView.firstRect(forCharacterRange: NSRange(location: selLoc - 1, length: 1), actualRange: &actual)
+            }
+            if screenRect == .zero, let win = textView.window {
+                let localPt = NSPoint(x: textView.textContainerInset.width + 12, y: textView.textContainerInset.height + 24)
+                let winPt = textView.convert(localPt, to: nil)
+                let scrPt = win.convertPoint(toScreen: winPt)
+                screenRect = NSRect(origin: scrPt, size: NSSize(width: 2, height: 18))
+            }
             autocompleteController.show(
                 items: matches,
                 kind: kind,
@@ -639,6 +708,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 replacement += " "
             }
 
+            lastAutocompleteCheck = nil
             if textView.shouldChangeText(in: replaceRange, replacementString: replacement) {
                 textView.replaceCharacters(in: replaceRange, with: replacement)
                 textView.didChangeText()
@@ -649,18 +719,36 @@ struct MarkdownTextView: NSViewRepresentable {
 
         // MARK: - Lightweight Markdown Syntax Highlighting
 
-        func applyHighlighting(to textView: NSTextView, fontSize: Double) {
+        private static let headingRegex = try! NSRegularExpression(pattern: #"^#{1,6}\s+.*$"#, options: [.anchorsMatchLines])
+        private static let blockquoteRegex = try! NSRegularExpression(pattern: #"^>\s.*$"#, options: [.anchorsMatchLines])
+        private static let boldRegex = try! NSRegularExpression(pattern: #"\*\*([^\*\n]+)\*\*"#, options: [])
+        private static let inlineCodeRegex = try! NSRegularExpression(pattern: #"`([^`\n]+)`"#, options: [])
+        private static let wikilinkRegex = try! NSRegularExpression(pattern: #"!?\[\[([^\[\]\n]+)\]\]"#, options: [])
+        private static let tagRegex = try! NSRegularExpression(pattern: #"(?:^|\s)(#[A-Za-z0-9_\-\u4e00-\u9fff/]+)"#, options: [.anchorsMatchLines])
+        private static let checkboxRegex = try! NSRegularExpression(pattern: #"^\s*- \[[ xX]\]"#, options: [.anchorsMatchLines])
+
+        func applyHighlighting(to textView: NSTextView, fontSize: Double, targetRange: NSRange? = nil) {
             guard let storage = textView.textStorage else { return }
             let str = textView.string
             let ns = str as NSString
-            let fullRange = NSRange(location: 0, length: ns.length)
-            guard fullRange.length > 0 else {
+            lastTextLength = ns.length
+            guard ns.length > 0 else {
                 textView.typingAttributes = [
                     .font: NSFont.systemFont(ofSize: fontSize),
                     .foregroundColor: NSColor.labelColor
                 ]
                 return
             }
+
+            let scopeRange: NSRange
+            if let targetRange {
+                let clampedLoc = min(max(0, targetRange.location), ns.length)
+                let clampedLen = min(max(0, targetRange.length), ns.length - clampedLoc)
+                scopeRange = ns.lineRange(for: NSRange(location: clampedLoc, length: clampedLen))
+            } else {
+                scopeRange = NSRange(location: 0, length: ns.length)
+            }
+            guard scopeRange.length > 0 else { return }
 
             let baseFont = NSFont.systemFont(ofSize: fontSize)
             let boldFont = NSFont.boldSystemFont(ofSize: fontSize)
@@ -670,10 +758,10 @@ struct MarkdownTextView: NSViewRepresentable {
             storage.setAttributes([
                 .font: baseFont,
                 .foregroundColor: NSColor.labelColor
-            ], range: fullRange)
+            ], range: scopeRange)
 
             // Headings
-            Self.applyRegex(#"^#{1,6}\s+.*$"#, options: [.anchorsMatchLines], to: str, storage: storage) { matchRange in
+            Self.applyRegex(Self.headingRegex, in: scopeRange, to: str, storage: storage) { matchRange in
                 let line = ns.substring(with: matchRange)
                 let hashes = line.prefix(while: { $0 == "#" }).count
                 let sizeBoost: CGFloat = hashes == 1 ? 4 : (hashes == 2 ? 2.5 : 1)
@@ -684,17 +772,17 @@ struct MarkdownTextView: NSViewRepresentable {
             }
 
             // Blockquotes
-            Self.applyRegex(#"^>\s.*$"#, options: [.anchorsMatchLines], to: str, storage: storage) { _ in
+            Self.applyRegex(Self.blockquoteRegex, in: scopeRange, to: str, storage: storage) { _ in
                 [.foregroundColor: NSColor.secondaryLabelColor]
             }
 
             // Bold **text**
-            Self.applyRegex(#"\*\*([^\*\n]+)\*\*"#, options: [], to: str, storage: storage) { _ in
+            Self.applyRegex(Self.boldRegex, in: scopeRange, to: str, storage: storage) { _ in
                 [.font: boldFont]
             }
 
             // Inline code `code`
-            Self.applyRegex(#"`([^`\n]+)`"#, options: [], to: str, storage: storage) { _ in
+            Self.applyRegex(Self.inlineCodeRegex, in: scopeRange, to: str, storage: storage) { _ in
                 [
                     .font: monoFont,
                     .backgroundColor: NSColor.quaternaryLabelColor.withAlphaComponent(0.18)
@@ -702,7 +790,7 @@ struct MarkdownTextView: NSViewRepresentable {
             }
 
             // Wikilinks [[...]] and ![[...]]
-            Self.applyRegex(#"!?\[\[([^\[\]\n]+)\]\]"#, options: [], to: str, storage: storage) { _ in
+            Self.applyRegex(Self.wikilinkRegex, in: scopeRange, to: str, storage: storage) { _ in
                 [
                     .foregroundColor: NSColor.systemPurple,
                     .backgroundColor: NSColor.systemPurple.withAlphaComponent(0.08)
@@ -710,12 +798,12 @@ struct MarkdownTextView: NSViewRepresentable {
             }
 
             // Tags #tag
-            Self.applyRegex(#"(?:^|\s)(#[A-Za-z0-9_\-\u4e00-\u9fff/]+)"#, options: [.anchorsMatchLines], to: str, storage: storage, captureGroup: 1) { _ in
+            Self.applyRegex(Self.tagRegex, in: scopeRange, to: str, storage: storage, captureGroup: 1) { _ in
                 [.foregroundColor: NSColor.systemTeal]
             }
 
             // Checkboxes - [ ] / - [x]
-            Self.applyRegex(#"^\s*- \[[ xX]\]"#, options: [.anchorsMatchLines], to: str, storage: storage) { _ in
+            Self.applyRegex(Self.checkboxRegex, in: scopeRange, to: str, storage: storage) { _ in
                 [
                     .font: monoFont,
                     .foregroundColor: NSColor.controlAccentColor
@@ -730,20 +818,18 @@ struct MarkdownTextView: NSViewRepresentable {
         }
 
         private static func applyRegex(
-            _ pattern: String,
-            options: NSRegularExpression.Options,
+            _ regex: NSRegularExpression,
+            in range: NSRange,
             to string: String,
             storage: NSTextStorage,
             captureGroup: Int = 0,
             attributes: (NSRange) -> [NSAttributedString.Key: Any]
         ) {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return }
-            let full = NSRange(location: 0, length: (string as NSString).length)
-            for match in regex.matches(in: string, range: full) {
+            for match in regex.matches(in: string, range: range) {
                 guard captureGroup < match.numberOfRanges else { continue }
-                let range = match.range(at: captureGroup)
-                if range.location != NSNotFound && range.length > 0 {
-                    storage.addAttributes(attributes(range), range: range)
+                let matchRange = match.range(at: captureGroup)
+                if matchRange.location != NSNotFound && matchRange.length > 0 {
+                    storage.addAttributes(attributes(matchRange), range: matchRange)
                 }
             }
         }

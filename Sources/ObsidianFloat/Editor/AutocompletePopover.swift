@@ -136,6 +136,7 @@ public final class AutocompleteWindowController {
         panel.isFloatingPanel = true
         panel.isReleasedWhenClosed = false
         panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
@@ -156,9 +157,12 @@ public final class AutocompleteWindowController {
             hide()
             return
         }
-        state.items = items
-        state.selectedIndex = 0
-        state.triggerKind = kind
+        let itemsChanged = state.items != items || state.triggerKind != kind
+        if itemsChanged {
+            state.items = items
+            state.selectedIndex = 0
+            state.triggerKind = kind
+        }
         state.onSelect = onSelect
 
         let height = min(CGFloat(items.count) * 34 + 34, 210)
@@ -173,12 +177,25 @@ public final class AutocompleteWindowController {
         if originX + width > screenVisible.maxX - 8 {
             originX = screenVisible.maxX - width - 8
         }
+        if originX < screenVisible.minX + 8 {
+            originX = screenVisible.minX + 8
+        }
 
-        panel.setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
+        let targetFrame = NSRect(x: originX, y: originY, width: width, height: height)
+        if let parent = parentWindow {
+            let minLevel = NSWindow.Level.popUpMenu.rawValue
+            let aboveParent = parent.level.rawValue + 1
+            panel.level = NSWindow.Level(rawValue: max(minLevel, aboveParent))
+        }
+        if !panel.isVisible || abs(panel.frame.origin.x - targetFrame.origin.x) > 1 || abs(panel.frame.origin.y - targetFrame.origin.y) > 1 || abs(panel.frame.size.height - targetFrame.size.height) > 1 {
+            panel.setFrame(targetFrame, display: false)
+        }
         if let parent = parentWindow, panel.parent != parent {
             parent.addChildWindow(panel, ordered: .above)
         }
-        panel.orderFront(nil)
+        if !panel.isVisible {
+            panel.orderFront(nil)
+        }
     }
 
     public func hide() {

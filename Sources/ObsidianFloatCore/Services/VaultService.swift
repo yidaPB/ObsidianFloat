@@ -4,6 +4,13 @@ import AppKit
 public struct VaultIndexResult: Sendable {
     public let notes: [NoteItem]
     public let tags: [String]
+    public let errorMessage: String?
+
+    public init(notes: [NoteItem], tags: [String], errorMessage: String? = nil) {
+        self.notes = notes
+        self.tags = tags
+        self.errorMessage = errorMessage
+    }
 }
 
 public struct ObsidianAppConfig: Sendable {
@@ -45,25 +52,60 @@ public final class VaultService: Sendable {
     // MARK: - Vault Discovery
 
     public func discoverVaults() -> [VaultInfo] {
-        let configURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/obsidian/obsidian.json")
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let configURL = home.appendingPathComponent("Library/Application Support/obsidian/obsidian.json")
 
-        guard let data = try? Data(contentsOf: configURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let vaultsDict = json["vaults"] as? [String: [String: Any]] else {
-            return []
+        struct RankedVault {
+            let info: VaultInfo
+            let isOpen: Bool
+            let timestamp: Double
         }
 
-        var result: [VaultInfo] = []
-        for (id, info) in vaultsDict {
-            guard let path = info["path"] as? String else { continue }
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
-                let name = URL(fileURLWithPath: path).lastPathComponent
-                result.append(VaultInfo(id: id, name: name, path: path))
+        var seenPaths = Set<String>()
+        var ranked: [RankedVault] = []
+
+        if let data = try? Data(contentsOf: configURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let vaultsDict = json["vaults"] as? [String: [String: Any]] {
+            for (id, info) in vaultsDict {
+                guard let rawPath = info["path"] as? String else { continue }
+                let path = URL(fileURLWithPath: rawPath).standardizedFileURL.path
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue, !seenPaths.contains(path) {
+                    seenPaths.insert(path)
+                    let name = URL(fileURLWithPath: path).lastPathComponent
+                    let isOpen = (info["open"] as? Bool) ?? false
+                    let ts = (info["ts"] as? Double) ?? Double(info["ts"] as? Int ?? 0)
+                    ranked.append(RankedVault(info: VaultInfo(id: id, name: name, path: path), isOpen: isOpen, timestamp: ts))
+                }
             }
         }
-        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+        // Also scan iCloud Obsidian folder in case vaults aren't listed in obsidian.json
+        let iCloudObsidian = home.appendingPathComponent("Library/Mobile Documents/iCloud~md~obsidian/Documents")
+        if let children = try? fm.contentsOfDirectory(at: iCloudObsidian, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            for child in children {
+                let path = child.standardizedFileURL.path
+                guard !seenPaths.contains(path) else { continue }
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue,
+                   fm.fileExists(atPath: child.appendingPathComponent(".obsidian").path) {
+                    seenPaths.insert(path)
+                    ranked.append(RankedVault(
+                        info: VaultInfo(id: "icloud-\(child.lastPathComponent)", name: child.lastPathComponent, path: path),
+                        isOpen: false,
+                        timestamp: 0
+                    ))
+                }
+            }
+        }
+
+        return ranked.sorted { lhs, rhs in
+            if lhs.isOpen != rhs.isOpen { return lhs.isOpen && !rhs.isOpen }
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
+            return lhs.info.name.localizedCaseInsensitiveCompare(rhs.info.name) == .orderedAscending
+        }.map(\.info)
     }
 
     // MARK: - Obsidian Config Parsing
@@ -94,28 +136,38 @@ public final class VaultService: Sendable {
 
     // MARK: - Indexing Notes & Tags
 
-    public func indexVault(vaultURL: URL) async -> VaultIndexResult {
+    /// Fast Phase-1 scan: enumerates Markdown filenames & modification dates only (zero file content reads).
+    public func scanNotes(vaultURL: URL) async -> (notes: [NoteItem], errorMessage: String?) {
         await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
+            let resolvedVaultURL = vaultURL.resolvingSymlinksInPath().standardizedFileURL
+
+            do {
+                _ = try fm.contentsOfDirectory(atPath: resolvedVaultURL.path)
+            } catch {
+                return (
+                    notes: [],
+                    errorMessage: "无法读取目录（请重新选择该 Vault 以授予访问权限）：\(error.localizedDescription)"
+                )
+            }
+
             let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .contentModificationDateKey]
             guard let enumerator = fm.enumerator(
-                at: vaultURL,
+                at: resolvedVaultURL,
                 includingPropertiesForKeys: keys,
                 options: [.skipsPackageDescendants]
             ) else {
-                return VaultIndexResult(notes: [], tags: [])
+                return (notes: [], errorMessage: "无法遍历 Vault 目录")
             }
 
-            let basePath = vaultURL.standardizedFileURL.path
+            let basePath = resolvedVaultURL.path
+            let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+            let rawBasePath = vaultURL.standardizedFileURL.path
+            let rawBasePrefix = rawBasePath.hasSuffix("/") ? rawBasePath : rawBasePath + "/"
             var notes: [NoteItem] = []
-            var tagCounts: [String: Int] = [:]
-
-            let tagRegex = try? NSRegularExpression(
-                pattern: #"(?:^|\s)#([A-Za-z0-9_\-\u4e00-\u9fff/]+)"#,
-                options: [.anchorsMatchLines]
-            )
 
             while let next = enumerator.nextObject() as? URL {
+                if Task.isCancelled { return (notes: [], errorMessage: nil) }
                 let name = next.lastPathComponent
                 if name.hasPrefix(".") || name == "node_modules" {
                     if (try? next.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
@@ -124,46 +176,77 @@ public final class VaultService: Sendable {
                     continue
                 }
 
+                let ext = next.pathExtension.lowercased()
+                guard ext == "md" || ext == "markdown" else { continue }
+
                 guard let vals = try? next.resourceValues(forKeys: Set(keys)),
-                      vals.isRegularFile == true,
-                      next.pathExtension.lowercased() == "md" else {
+                      vals.isRegularFile == true else {
                     continue
                 }
 
                 let fullPath = next.standardizedFileURL.path
-                var relPath = fullPath
-                if relPath.hasPrefix(basePath) {
-                    relPath = String(relPath.dropFirst(basePath.count))
-                    if relPath.hasPrefix("/") { relPath.removeFirst() }
+                let relPath: String
+                if fullPath.hasPrefix(basePrefix) {
+                    relPath = String(fullPath.dropFirst(basePrefix.count))
+                } else if fullPath.hasPrefix(rawBasePrefix) {
+                    relPath = String(fullPath.dropFirst(rawBasePrefix.count))
+                } else {
+                    relPath = next.lastPathComponent
                 }
 
                 let mtime = vals.contentModificationDate ?? Date.distantPast
                 notes.append(NoteItem(relativePath: relPath, url: next, modifiedAt: mtime))
+            }
 
-                // Lightweight tag extraction (cap at first 32KB per note to stay snappy)
-                if let regex = tagRegex,
-                   let data = try? Data(contentsOf: next),
-                   let content = String(data: data.prefix(32_768), encoding: .utf8) {
-                    let ns = content as NSString
-                    let matches = regex.matches(in: content, range: NSRange(location: 0, length: ns.length))
-                    for m in matches where m.numberOfRanges > 1 {
-                        let tag = ns.substring(with: m.range(at: 1))
-                        // Ignore pure numeric fragments like #123
-                        if tag.rangeOfCharacter(from: CharacterSet.decimalDigits.inverted) != nil {
-                            tagCounts[tag, default: 0] += 1
-                        }
+            notes.sort { $0.modifiedAt > $1.modifiedAt }
+            return (notes: notes, errorMessage: nil)
+        }.value
+    }
+
+    /// Background Phase-2 scan: extracts #tags by reading only the first 8KB of each note via FileHandle.
+    public func extractTags(from notes: [NoteItem]) async -> [String] {
+        await Task.detached(priority: .utility) {
+            guard let tagRegex = try? NSRegularExpression(
+                pattern: #"(?:^|\s)#([A-Za-z0-9_\-\u4e00-\u9fff/]+)"#,
+                options: [.anchorsMatchLines]
+            ) else {
+                return []
+            }
+
+            var tagCounts: [String: Int] = [:]
+            for note in notes {
+                if Task.isCancelled { return [] }
+                guard let handle = try? FileHandle(forReadingFrom: note.url) else { continue }
+                defer { try? handle.close() }
+                guard let data = try? handle.read(upToCount: 8_192),
+                      !data.isEmpty,
+                      let content = String(data: data, encoding: .utf8) else {
+                    continue
+                }
+                let ns = content as NSString
+                let matches = tagRegex.matches(in: content, range: NSRange(location: 0, length: ns.length))
+                for m in matches where m.numberOfRanges > 1 {
+                    let tag = ns.substring(with: m.range(at: 1))
+                    if tag.rangeOfCharacter(from: CharacterSet.decimalDigits.inverted) != nil {
+                        tagCounts[tag, default: 0] += 1
                     }
                 }
             }
 
-            notes.sort { $0.modifiedAt > $1.modifiedAt }
-            let sortedTags = tagCounts.sorted {
+            return tagCounts.sorted {
                 if $0.value != $1.value { return $0.value > $1.value }
                 return $0.key < $1.key
             }.map(\.key)
-
-            return VaultIndexResult(notes: notes, tags: sortedTags)
         }.value
+    }
+
+    public func indexVault(vaultURL: URL) async -> VaultIndexResult {
+        let scan = await scanNotes(vaultURL: vaultURL)
+        if let err = scan.errorMessage {
+            return VaultIndexResult(notes: [], tags: [], errorMessage: err)
+        }
+        let tags = await extractTags(from: scan.notes)
+        return VaultIndexResult(notes: scan.notes, tags: tags, errorMessage: nil)
     }
 
     // MARK: - Daily Note & Inbox

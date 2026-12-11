@@ -6,7 +6,6 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
     public let panel: FloatingPanel
     private let appState: AppState
     private var expandedFrame: NSRect
-    private var normalFrame: NSRect
     private var isAnimatingFrame = false
     nonisolated(unsafe) private var localKeyMonitor: Any?
 
@@ -14,7 +13,6 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
         self.appState = appState
         let initialFrame = appState.settings.savedWindowFrame ?? Self.defaultFrame()
         self.expandedFrame = initialFrame
-        self.normalFrame = initialFrame
         self.panel = FloatingPanel(contentRect: initialFrame)
         super.init()
 
@@ -59,10 +57,6 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
                 self.appState.showQuickSwitcher.toggle()
                 return nil
             }
-            if chars == "\\" && !flags.contains(.shift) {
-                self.toggleZoom()
-                return nil
-            }
             return event
         }
     }
@@ -78,7 +72,7 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
 
     public func applyWindowSettings() {
         let settings = appState.settings
-        panel.level = settings.isPinned ? .floating : .normal
+        panel.level = .floating
         panel.alphaValue = appState.isCollapsed ? 0.96 : CGFloat(settings.windowOpacity)
         // Always keep canJoinAllSpaces + fullScreenAuxiliary so calling the panel never jumps Spaces
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -120,10 +114,7 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
     public func hidePanel() {
         if !appState.isCollapsed {
             expandedFrame = panel.frame
-            if !appState.isZoomed {
-                normalFrame = expandedFrame
-                appState.settings.savedWindowFrame = expandedFrame
-            }
+            appState.settings.savedWindowFrame = expandedFrame
         }
         appState.flushLiveNoteSync()
         panel.orderOut(nil)
@@ -131,48 +122,6 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
         if NSApp.isActive {
             NSApp.hide(nil)
         }
-    }
-
-    // MARK: - Zoom Toggle (Normal <-> Enlarged)
-
-    public func toggleZoom() {
-        if appState.isCollapsed {
-            expandFromEdge(focusEditor: true)
-        }
-        let screen = panel.screen ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let targetFrame: NSRect
-        if appState.isZoomed {
-            targetFrame = clampFrameToScreen(normalFrame)
-            appState.isZoomed = false
-        } else {
-            normalFrame = panel.frame
-            appState.settings.savedWindowFrame = normalFrame
-            let zoomedWidth = min(max(visible.width * 0.52, 680), visible.width - 40)
-            let zoomedHeight = min(max(visible.height * 0.78, 640), visible.height - 40)
-            let rawX = normalFrame.midX - zoomedWidth / 2
-            let rawY = normalFrame.midY - zoomedHeight / 2
-            let clampedX = min(max(rawX, visible.minX + 16), visible.maxX - zoomedWidth - 16)
-            let clampedY = min(max(rawY, visible.minY + 16), visible.maxY - zoomedHeight - 16)
-            targetFrame = NSRect(x: clampedX, y: clampedY, width: zoomedWidth, height: zoomedHeight)
-            appState.isZoomed = true
-        }
-
-        expandedFrame = targetFrame
-        isAnimatingFrame = true
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.18
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().setFrame(targetFrame, display: true)
-        }, completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                self.isAnimatingFrame = false
-                self.panel.invalidateShadow()
-                self.focusEditor()
-            }
-        })
     }
 
     // MARK: - Edge Collapse / Expand
@@ -270,19 +219,13 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
     public func windowDidMove(_ notification: Notification) {
         guard !isAnimatingFrame, !appState.isCollapsed else { return }
         expandedFrame = panel.frame
-        if !appState.isZoomed {
-            normalFrame = expandedFrame
-            appState.settings.savedWindowFrame = expandedFrame
-        }
+        appState.settings.savedWindowFrame = expandedFrame
     }
 
     public func windowDidResize(_ notification: Notification) {
         guard !isAnimatingFrame, !appState.isCollapsed else { return }
         expandedFrame = panel.frame
-        if !appState.isZoomed {
-            normalFrame = expandedFrame
-            appState.settings.savedWindowFrame = expandedFrame
-        }
+        appState.settings.savedWindowFrame = expandedFrame
     }
 
     public func windowDidBecomeKey(_ notification: Notification) {

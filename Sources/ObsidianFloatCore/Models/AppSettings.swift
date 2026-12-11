@@ -7,6 +7,7 @@ public final class AppSettings: ObservableObject {
 
     private enum Keys {
         static let selectedVaultPath = "selectedVaultPath"
+        static let hasConfirmedVault = "hasConfirmedVault"
         static let editorMode = "editorMode"
         static let captureTarget = "captureTarget"
         static let inboxRelativePath = "inboxRelativePath"
@@ -29,6 +30,10 @@ public final class AppSettings: ObservableObject {
 
     @Published public var selectedVaultPath: String {
         didSet { defaults.set(selectedVaultPath, forKey: Keys.selectedVaultPath) }
+    }
+
+    @Published public var hasConfirmedVault: Bool {
+        didSet { defaults.set(hasConfirmedVault, forKey: Keys.hasConfirmedVault) }
     }
 
     @Published public var editorMode: EditorMode {
@@ -119,6 +124,7 @@ public final class AppSettings: ObservableObject {
 
     public init() {
         self.selectedVaultPath = defaults.string(forKey: Keys.selectedVaultPath) ?? ""
+        self.hasConfirmedVault = defaults.bool(forKey: Keys.hasConfirmedVault)
         self.editorMode = EditorMode(rawValue: defaults.string(forKey: Keys.editorMode) ?? "") ?? .quickCapture
         self.captureTarget = CaptureTarget(rawValue: defaults.string(forKey: Keys.captureTarget) ?? "") ?? .dailyNote
         self.inboxRelativePath = defaults.string(forKey: Keys.inboxRelativePath) ?? "Inbox.md"

@@ -91,9 +91,26 @@ struct QuickSwitcherOverlay: View {
                     .buttonStyle(.plain)
 
                     Spacer()
-                    Text("\(appState.indexedNotes.count) 篇笔记")
+
+                    if appState.isIndexing {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+
+                    Text("\(appState.currentVaultName) · \(appState.indexedNotes.count) 篇")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+
+                    Button {
+                        appState.reindexVault()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("重新扫描 Vault 笔记")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -123,6 +140,38 @@ struct QuickSwitcherOverlay: View {
                                     .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
                                 }
                                 .buttonStyle(.plain)
+                            }
+
+                            if results.isEmpty && !appState.isIndexing {
+                                VStack(spacing: 8) {
+                                    if let err = appState.indexErrorMessage {
+                                        Text(err)
+                                            .font(.caption)
+                                            .foregroundStyle(.orange)
+                                            .multilineTextAlignment(.center)
+                                    } else if appState.indexedNotes.isEmpty {
+                                        Text("当前 Vault（\(appState.currentVaultName)）未扫描到笔记")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text("没有匹配的笔记")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+
+                                    if appState.indexedNotes.isEmpty {
+                                        Button("切换或重新授权 Vault 路径") {
+                                            appState.showQuickSwitcher = false
+                                            appState.showVaultOnboarding = true
+                                        }
+                                        .font(.caption)
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 20)
+                                .padding(.horizontal, 12)
                             }
 
                             ForEach(Array(results.enumerated()), id: \.element.id) { idx, note in
@@ -179,6 +228,9 @@ struct QuickSwitcherOverlay: View {
         .onAppear {
             selectedIndex = 0
             searchFocused = true
+            if !appState.isIndexing {
+                appState.reindexVault(includeTags: false)
+            }
         }
         .onChange(of: query) { _, _ in
             selectedIndex = 0

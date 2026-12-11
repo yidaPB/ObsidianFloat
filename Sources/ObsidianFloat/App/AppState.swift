@@ -12,10 +12,11 @@ public final class AppState: ObservableObject {
     @Published public var indexedNotes: [NoteItem] = []
     @Published public var indexedTags: [String] = []
     @Published public var isIndexing: Bool = false
+    @Published public var indexErrorMessage: String?
 
     @Published public var quickCaptureText: String = "" {
         didSet {
-            UserDefaults.standard.set(quickCaptureText, forKey: "quickCaptureDraft")
+            scheduleQuickCaptureDraftSave()
         }
     }
 
@@ -26,8 +27,8 @@ public final class AppState: ObservableObject {
     @Published public var lastSavedAt: Date?
 
     @Published public var isCollapsed: Bool = false
-    @Published public var isZoomed: Bool = false
     @Published public var showQuickSwitcher: Bool = false
+    @Published public var showVaultOnboarding: Bool = false
     @Published public var toastMessage: String?
     @Published public var toastIsError: Bool = false
     @Published public var hotkeyStatusError: String?
@@ -37,14 +38,18 @@ public final class AppState: ObservableObject {
     private var activeLiveNoteBaseContent: String = ""
     private var pendingConflictKeepBothContent: String?
     private var liveNoteSaveTask: Task<Void, Never>?
-    private var toastTask: Task<Void, Never>?
+    private var toastDismissWorkItem: DispatchWorkItem?
+    private var quickCaptureDraftSaveWorkItem: DispatchWorkItem?
+    private var indexNotesTask: Task<Void, Never>?
+    private var indexTagsTask: Task<Void, Never>?
+    private var noteSearchIndex: [(note: NoteItem, titleLower: String, relLower: String)] = []
+    private var cachedDailyNotePreview: (vaultPath: String, dayKey: String, name: String)?
 
     public var onWindowSettingsChanged: (() -> Void)?
     public var onHotkeyChanged: (() -> Void)?
     public var onCollapseHotkeyChanged: (() -> Void)?
     public var onToggleWindowRequested: (() -> Void)?
     public var onToggleCollapseRequested: (() -> Void)?
-    public var onToggleZoomRequested: (() -> Void)?
     public var onHideWindowRequested: (() -> Void)?
     public var onOpenSettingsRequested: (() -> Void)?
 
@@ -100,37 +105,110 @@ public final class AppState: ObservableObject {
         if currentVaultURL == nil, let first = discoveredVaults.first {
             settings.selectedVaultPath = first.path
         }
+        if !settings.hasConfirmedVault || currentVaultURL == nil {
+            showVaultOnboarding = true
+        }
         reindexVault()
-        restoreLastLiveNoteIfNeeded()
+        if settings.hasConfirmedVault {
+            restoreLastLiveNoteIfNeeded()
+        }
     }
 
     public func selectVault(path: String) {
         flushLiveNoteSync()
         settings.selectedVaultPath = path
+        if currentVaultURL != nil {
+            settings.hasConfirmedVault = true
+            showVaultOnboarding = false
+        }
         activeLiveNote = nil
         liveNoteContent = ""
         liveNoteDirty = false
         liveNoteConflictMessage = nil
-        reindexVault()
+        cachedDailyNotePreview = nil
         if settings.editorMode == .liveNote {
-            openDailyNoteInLiveMode()
+            openDailyNoteInLiveMode(triggerReindex: false)
         }
+        reindexVault()
     }
 
-    public func reindexVault() {
+    public func previewVaultForOnboarding(path: String) {
+        settings.selectedVaultPath = path
+        cachedDailyNotePreview = nil
+        reindexVault()
+    }
+
+    public func confirmVaultSelection(path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("请先选择一个有效的 Vault 目录", isError: true)
+            return
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: trimmed, isDirectory: &isDir), isDir.boolValue else {
+            showToast("该路径不存在或不是文件夹", isError: true)
+            return
+        }
+        flushLiveNoteSync()
+        settings.selectedVaultPath = trimmed
+        settings.hasConfirmedVault = true
+        showVaultOnboarding = false
+        activeLiveNote = nil
+        liveNoteContent = ""
+        liveNoteDirty = false
+        liveNoteConflictMessage = nil
+        cachedDailyNotePreview = nil
+        if settings.editorMode == .liveNote {
+            openDailyNoteInLiveMode(triggerReindex: false)
+        }
+        reindexVault(showCompletionToast: true)
+    }
+
+    public func reindexVault(showCompletionToast: Bool = false, includeTags: Bool = true) {
+        indexNotesTask?.cancel()
+        if includeTags {
+            indexTagsTask?.cancel()
+        }
         guard let vaultURL = currentVaultURL else {
             indexedNotes = []
+            noteSearchIndex = []
             indexedTags = []
+            indexErrorMessage = nil
+            isIndexing = false
             return
         }
         isIndexing = true
-        Task {
-            let result = await vaultService.indexVault(vaultURL: vaultURL)
-            self.indexedNotes = result.notes
-            self.indexedTags = result.tags
+        indexErrorMessage = nil
+        indexNotesTask = Task { [weak self] in
+            guard let self else { return }
+            let scan = await self.vaultService.scanNotes(vaultURL: vaultURL)
+            guard !Task.isCancelled else { return }
+            self.indexedNotes = scan.notes
+            self.noteSearchIndex = scan.notes.map { ($0, $0.title.lowercased(), $0.relativePath.lowercased()) }
+            self.indexErrorMessage = scan.errorMessage
             self.isIndexing = false
-            if self.activeLiveNote == nil && !self.settings.lastLiveNotePath.isEmpty {
+
+            if let err = scan.errorMessage {
+                if showCompletionToast {
+                    self.showToast(err, isError: true)
+                }
+                return
+            }
+            if showCompletionToast {
+                self.showToast("已确认 Vault（识别到 \(scan.notes.count) 篇笔记）", isError: false)
+            }
+            if self.settings.hasConfirmedVault && self.activeLiveNote == nil && !self.settings.lastLiveNotePath.isEmpty {
                 self.restoreLastLiveNoteIfNeeded()
+            }
+
+            if includeTags {
+                let notesSnapshot = scan.notes
+                self.indexTagsTask = Task { [weak self] in
+                    guard let self else { return }
+                    let tags = await self.vaultService.extractTags(from: notesSnapshot)
+                    guard !Task.isCancelled else { return }
+                    self.indexedTags = tags
+                }
             }
         }
     }
@@ -209,13 +287,31 @@ public final class AppState: ObservableObject {
 
     public func dailyNotePreviewName() -> String {
         guard let vaultURL = currentVaultURL else { return "今日日记" }
+        let dayKey = MomentDateFormatter.string(from: Date(), momentFormat: "YYYY-MM-DD")
+        if let cached = cachedDailyNotePreview,
+           cached.vaultPath == vaultURL.path,
+           cached.dayKey == dayKey {
+            return cached.name
+        }
         let rel = vaultService.dailyNoteRelativePath(vaultURL: vaultURL)
-        return ((rel as NSString).lastPathComponent as NSString).deletingPathExtension
+        let name = ((rel as NSString).lastPathComponent as NSString).deletingPathExtension
+        cachedDailyNotePreview = (vaultURL.path, dayKey, name)
+        return name
+    }
+
+    private func scheduleQuickCaptureDraftSave() {
+        quickCaptureDraftSaveWorkItem?.cancel()
+        let snapshot = quickCaptureText
+        let item = DispatchWorkItem {
+            UserDefaults.standard.set(snapshot, forKey: "quickCaptureDraft")
+        }
+        quickCaptureDraftSaveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
     }
 
     // MARK: - Live Note Editing
 
-    public func openDailyNoteInLiveMode() {
+    public func openDailyNoteInLiveMode(triggerReindex: Bool = true) {
         guard let vaultURL = currentVaultURL else { return }
         let rel = vaultService.dailyNoteRelativePath(vaultURL: vaultURL)
         do {
@@ -223,7 +319,9 @@ public final class AppState: ObservableObject {
             let item = NoteItem(relativePath: rel, url: url, modifiedAt: Date())
             openLiveNote(item)
             settings.editorMode = .liveNote
-            reindexVault()
+            if triggerReindex {
+                reindexVault()
+            }
         } catch {
             showToast("无法打开今日日记: \(error.localizedDescription)", isError: true)
         }
@@ -479,14 +577,12 @@ public final class AppState: ObservableObject {
         if q.isEmpty {
             return Array(indexedNotes.prefix(limit))
         }
-        let scored: [(NoteItem, Int)] = indexedNotes.compactMap { note in
-            let titleLower = note.title.lowercased()
-            let relLower = note.relativePath.lowercased()
-            if titleLower == q { return (note, 1000) }
-            if titleLower.hasPrefix(q) { return (note, 800) }
-            if titleLower.contains(q) { return (note, 500) }
-            if relLower.contains(q) { return (note, 300) }
-            if fuzzyMatch(query: q, target: titleLower) { return (note, 150) }
+        let scored: [(NoteItem, Int)] = noteSearchIndex.compactMap { entry in
+            if entry.titleLower == q { return (entry.note, 1000) }
+            if entry.titleLower.hasPrefix(q) { return (entry.note, 800) }
+            if entry.titleLower.contains(q) { return (entry.note, 500) }
+            if entry.relLower.contains(q) { return (entry.note, 300) }
+            if fuzzyMatch(query: q, target: entry.titleLower) { return (entry.note, 150) }
             return nil
         }
         return scored
@@ -520,13 +616,21 @@ public final class AppState: ObservableObject {
     // MARK: - Toast
 
     public func showToast(_ message: String, isError: Bool) {
-        toastTask?.cancel()
+        toastDismissWorkItem?.cancel()
         toastMessage = message
         toastIsError = isError
-        toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.4))
-            guard !Task.isCancelled else { return }
-            self?.toastMessage = nil
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.toastMessage = nil
+            self.toastDismissWorkItem = nil
         }
+        toastDismissWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: workItem)
+    }
+
+    public func dismissToast() {
+        toastDismissWorkItem?.cancel()
+        toastDismissWorkItem = nil
+        toastMessage = nil
     }
 }
