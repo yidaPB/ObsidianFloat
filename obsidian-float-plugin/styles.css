@@ -1,0 +1,149 @@
+/* Floating popout compact & native macOS titlebar alignment */
+body.obsidian-float-popout .workspace-tab-header-container {
+  display: none !important;
+}
+
+body.obsidian-float-popout .titlebar {
+  display: none !important;
+}
+
+body.obsidian-float-popout .view-header {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  background: var(--background-primary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+body.obsidian-float-popout .view-header-title-container {
+  font-size: 12px;
+}
+
+body.obsidian-float-popout .cm-scroller {
+  padding: 10px 16px 24px 16px !important;
+}
+
+/* Custom floating top bar aligned with macOS traffic lights */
+.obsidian-float-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 38px;
+  min-height: 38px;
+  box-sizing: border-box;
+  padding: 0 10px 0 12px;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: 12px;
+  user-select: none;
+  -webkit-app-region: drag;
+  flex-shrink: 0;
+}
+
+body.is-macos.obsidian-float-popout .obsidian-float-bar,
+body.mod-macos.obsidian-float-popout .obsidian-float-bar {
+  padding-left: 78px;
+}
+
+.obsidian-float-bar-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+
+.obsidian-float-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  color: var(--text-muted);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.obsidian-float-btn:hover {
+  background: var(--background-modifier-hover) !important;
+  color: var(--text-normal);
+}
+
+.obsidian-float-btn.is-active {
+  background: var(--interactive-accent) !important;
+  color: var(--text-on-accent) !important;
+}
+
+/* Collapsed edge pill state */
+body.obsidian-float-collapsed .workspace-split,
+body.obsidian-float-collapsed .titlebar,
+body.obsidian-float-collapsed .obsidian-float-bar {
+  display: none !important;
+}
+
+.obsidian-float-pill {
+  display: none;
+}
+
+body.obsidian-float-collapsed .obsidian-float-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100vw;
+  height: 100vh;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 2px;
+  writing-mode: vertical-rl;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Quick capture modal */
+.obsidian-float-capture-textarea {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  margin: 8px 0 12px 0;
+  font-family: var(--font-text);
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 6px;
+}
+
+.obsidian-float-capture-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Settings shortcut guide card */
+.obsidian-float-shortcut-card {
+  padding: 12px 14px;
+  margin: 8px 0 16px 0;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.obsidian-float-shortcut-card code {
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--background-primary);
+}

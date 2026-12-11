@@ -1,0 +1,18 @@
+.obsidian-float-status-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background-color: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  margin-bottom: 14px;
+  font-size: 0.9em;
+}
+
+.obsidian-float-status-ok {
+  color: var(--text-success, #2ea043);
+  font-weight: 600;
+}
+
+.obsidian-float-status-missing {
+  color: var(--text-warning, #d29922);
+  font-weight: 600;
+}

@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-float-pure",
+  "name": "ObsidianFloat (Pure Plugin)",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Floating always-on-top note window inside Obsidian with edge collapse, zoom toggle, quick capture, and local HTTP / URI triggers.",
+  "author": "Jason",
+  "isDesktopOnly": true
+}

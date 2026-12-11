@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-float-companion",
+  "name": "ObsidianFloat Companion",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Companion plugin for ObsidianFloat macOS floating note app. Installs/launches ObsidianFloat.app and syncs your Vault, Daily Notes, and attachment settings.",
+  "author": "Jason",
+  "isDesktopOnly": true
+}
