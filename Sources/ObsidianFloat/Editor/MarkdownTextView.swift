@@ -175,6 +175,7 @@ struct MarkdownTextView: NSViewRepresentable {
                 autocompleteController.hide()
                 return
             }
+            guard autocompleteController.isVisible else { return }
             updateAutocomplete(for: textView, force: false)
         }
 

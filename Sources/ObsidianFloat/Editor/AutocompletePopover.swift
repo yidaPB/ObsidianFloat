@@ -66,7 +66,7 @@ struct AutocompleteListView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(state.items.enumerated()), id: \.element.id) { idx, item in
                             Button {
                                 state.onSelect?(item)
@@ -98,14 +98,21 @@ struct AutocompleteListView: View {
                                 .foregroundStyle(idx == state.selectedIndex ? Color.white : Color.primary)
                             }
                             .buttonStyle(.plain)
-                            .id(idx)
+                            .id(item.id)
                         }
                     }
                     .padding(4)
                 }
-                .onChange(of: state.selectedIndex) { _, newIdx in
-                    withAnimation(.easeOut(duration: 0.08)) {
-                        proxy.scrollTo(newIdx, anchor: .center)
+                .onChange(of: state.selectedIndex) { _, _ in
+                    if let targetID = state.selectedItem?.id {
+                        withAnimation(.easeOut(duration: 0.08)) {
+                            proxy.scrollTo(targetID, anchor: .center)
+                        }
+                    }
+                }
+                .onChange(of: state.items) { _, newItems in
+                    if let firstID = newItems.first?.id {
+                        proxy.scrollTo(firstID, anchor: .top)
                     }
                 }
             }
@@ -188,7 +195,7 @@ public final class AutocompleteWindowController {
             panel.level = NSWindow.Level(rawValue: max(minLevel, aboveParent))
         }
         if !panel.isVisible || abs(panel.frame.origin.x - targetFrame.origin.x) > 1 || abs(panel.frame.origin.y - targetFrame.origin.y) > 1 || abs(panel.frame.size.height - targetFrame.size.height) > 1 {
-            panel.setFrame(targetFrame, display: false)
+            panel.setFrame(targetFrame, display: true)
         }
         if let parent = parentWindow, panel.parent != parent {
             parent.addChildWindow(panel, ordered: .above)
