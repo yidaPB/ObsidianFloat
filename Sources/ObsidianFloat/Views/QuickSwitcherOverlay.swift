@@ -1,11 +1,11 @@
 import SwiftUI
+import AppKit
 import ObsidianFloatCore
 
 struct QuickSwitcherOverlay: View {
     @EnvironmentObject private var appState: AppState
     @State private var query: String = ""
     @State private var selectedIndex: Int = 0
-    @FocusState private var searchFocused: Bool
 
     private var results: [NoteItem] {
         appState.searchNotes(query: query, limit: 25)
@@ -29,13 +29,28 @@ struct QuickSwitcherOverlay: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    TextField("搜索 Vault 笔记或输入名称新建…", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13.5))
-                        .focused($searchFocused)
-                        .onSubmit {
+
+                    QuickSwitcherSearchField(
+                        text: $query,
+                        placeholder: "搜索 Vault 笔记或输入名称新建…",
+                        onMoveUp: {
+                            if !results.isEmpty {
+                                selectedIndex = (selectedIndex - 1 + results.count) % results.count
+                            }
+                        },
+                        onMoveDown: {
+                            if !results.isEmpty {
+                                selectedIndex = (selectedIndex + 1) % results.count
+                            }
+                        },
+                        onSubmit: {
                             confirmSelection()
+                        },
+                        onCancel: {
+                            appState.showQuickSwitcher = false
                         }
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 22)
 
                     if !query.isEmpty {
                         Button {
@@ -57,7 +72,6 @@ struct QuickSwitcherOverlay: View {
                             .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut(.escape, modifiers: [])
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -119,7 +133,7 @@ struct QuickSwitcherOverlay: View {
 
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 2) {
                             if canCreateNewNote {
                                 Button {
                                     let title = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -138,6 +152,7 @@ struct QuickSwitcherOverlay: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -203,18 +218,26 @@ struct QuickSwitcherOverlay: View {
                                             .fill(idx == selectedIndex ? Color.accentColor : Color.clear)
                                     )
                                     .foregroundStyle(idx == selectedIndex ? Color.white : Color.primary)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .id(idx)
+                                .id(note.id)
                             }
                         }
                         .padding(6)
                     }
                     .onChange(of: selectedIndex) { _, newIdx in
-                        proxy.scrollTo(newIdx, anchor: .center)
+                        if results.indices.contains(newIdx) {
+                            proxy.scrollTo(results[newIdx].id, anchor: .center)
+                        }
+                    }
+                    .onChange(of: query) { _, _ in
+                        if let first = results.first {
+                            proxy.scrollTo(first.id, anchor: .top)
+                        }
                     }
                 }
-                .frame(maxHeight: 260)
+                .frame(height: 260)
             }
             .frame(maxWidth: 370)
             .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -227,25 +250,16 @@ struct QuickSwitcherOverlay: View {
         }
         .onAppear {
             selectedIndex = 0
-            searchFocused = true
+            appState.onMakePanelKeyRequested?()
             if !appState.isIndexing {
                 appState.reindexVault(includeTags: false)
             }
         }
+        .onDisappear {
+            NotificationCenter.default.post(name: .focusObsidianFloatEditor, object: nil)
+        }
         .onChange(of: query) { _, _ in
             selectedIndex = 0
-        }
-        .onKeyPress(.downArrow) {
-            if !results.isEmpty {
-                selectedIndex = (selectedIndex + 1) % results.count
-            }
-            return .handled
-        }
-        .onKeyPress(.upArrow) {
-            if !results.isEmpty {
-                selectedIndex = (selectedIndex - 1 + results.count) % results.count
-            }
-            return .handled
         }
     }
 
@@ -256,5 +270,116 @@ struct QuickSwitcherOverlay: View {
             let title = query.trimmingCharacters(in: .whitespacesAndNewlines)
             appState.createAndOpenNote(title: title)
         }
+    }
+}
+
+// MARK: - AppKit NSTextField Bridge for Non-Activating NSPanel
+
+/// SwiftUI's TextField + @FocusState refuses focus inside a `.nonactivatingPanel` when `NSApp.isActive == false`
+/// (e.g. while floating over Safari/Chrome). Wrapping AppKit's `NSTextField` allows `window.makeFirstResponder`
+/// and `↑`/`↓`/`Return`/`Esc`/`⌘V` to work reliably without activating the app or leaving full-screen Spaces.
+private struct QuickSwitcherSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> PanelSearchNSTextField {
+        let tf = PanelSearchNSTextField()
+        tf.delegate = context.coordinator
+        tf.isBordered = false
+        tf.drawsBackground = false
+        tf.focusRingType = .none
+        tf.font = NSFont.systemFont(ofSize: 13.5)
+        tf.textColor = .labelColor
+        tf.placeholderString = placeholder
+        tf.cell?.usesSingleLineMode = true
+        tf.cell?.wraps = false
+        tf.cell?.isScrollable = true
+        tf.stringValue = text
+        return tf
+    }
+
+    func updateNSView(_ nsView: PanelSearchNSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: QuickSwitcherSearchField
+
+        init(_ parent: QuickSwitcherSearchField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let tf = obj.object as? NSTextField else { return }
+            if parent.text != tf.stringValue {
+                parent.text = tf.stringValue
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if textView.hasMarkedText() {
+                return false
+            }
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)):
+                parent.onMoveUp()
+                return true
+            case #selector(NSResponder.moveDown(_:)):
+                parent.onMoveDown()
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                parent.onSubmit()
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                parent.onCancel()
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+final class PanelSearchNSTextField: NSTextField {
+    private var didAutoFocus = false
+
+    override var needsPanelToBecomeKey: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else {
+            didAutoFocus = false
+            return
+        }
+        guard !didAutoFocus else { return }
+        didAutoFocus = true
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window else { return }
+            (window as? FloatingPanel)?.prepareToAcquireKey()
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(self)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let panel = window as? FloatingPanel, !panel.isKeyWindow {
+            panel.prepareToAcquireKey()
+        }
+        window?.makeKeyAndOrderFront(nil)
+        super.mouseDown(with: event)
     }
 }

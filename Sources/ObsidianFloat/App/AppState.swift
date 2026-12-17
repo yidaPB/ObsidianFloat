@@ -52,6 +52,7 @@ public final class AppState: ObservableObject {
     public var onToggleCollapseRequested: (() -> Void)?
     public var onHideWindowRequested: (() -> Void)?
     public var onOpenSettingsRequested: (() -> Void)?
+    public var onMakePanelKeyRequested: (() -> Void)?
 
     public init(settings: AppSettings = AppSettings()) {
         self.settings = settings
@@ -115,8 +116,12 @@ public final class AppState: ObservableObject {
     }
 
     public func selectVault(path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == settings.selectedVaultPath && settings.hasConfirmedVault && currentVaultURL != nil {
+            return
+        }
         flushLiveNoteSync()
-        settings.selectedVaultPath = path
+        settings.selectedVaultPath = trimmed
         if currentVaultURL != nil {
             settings.hasConfirmedVault = true
             showVaultOnboarding = false
@@ -215,16 +220,18 @@ public final class AppState: ObservableObject {
 
     private func restoreLastLiveNoteIfNeeded() {
         guard activeLiveNote == nil, let vaultURL = currentVaultURL else { return }
+        let savedMode = settings.editorMode
         let lastRel = settings.lastLiveNotePath
         if !lastRel.isEmpty {
             let candidate = vaultURL.appendingPathComponent(lastRel)
             if FileManager.default.fileExists(atPath: candidate.path) {
                 let item = NoteItem(relativePath: lastRel, url: candidate, modifiedAt: Date())
                 openLiveNote(item)
+                settings.editorMode = savedMode
                 return
             }
         }
-        if settings.editorMode == .liveNote {
+        if savedMode == .liveNote {
             openDailyNoteInLiveMode()
         }
     }

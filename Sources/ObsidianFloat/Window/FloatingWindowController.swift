@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftUI
 
 @MainActor
@@ -8,6 +9,14 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
     private var expandedFrame: NSRect
     private var isAnimatingFrame = false
     nonisolated(unsafe) private var localKeyMonitor: Any?
+    nonisolated(unsafe) private var inputSourceObserver: NSObjectProtocol?
+
+    // Input Source (IME) preservation across .nonactivatingPanel key transitions
+    private var externalSnapshotBeforeKey: InputSourceSnapshot?
+    private var externalFrontmostPIDBeforeKey: pid_t?
+    private var lastPanelSnapshot: InputSourceSnapshot?
+    private var isFocusTransitioning = false
+    private var transitionGeneration: UInt64 = 0
 
     public init(appState: AppState) {
         self.appState = appState
@@ -17,6 +26,13 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
         super.init()
 
         self.panel.delegate = self
+        self.panel.onWillAcquireKey = { [weak self] in
+            self?.captureExternalInputSourceBeforeKey()
+        }
+        self.panel.onWillResignKey = { [weak self] in
+            self?.capturePanelInputSourceBeforeResign()
+        }
+
         let rootView = FloatingRootView()
             .environmentObject(appState)
             .environmentObject(appState.settings)
@@ -26,11 +42,58 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
         self.panel.contentView = hosting
         applyWindowSettings()
         installLocalKeyMonitor()
+        installInputSourceObserver()
     }
 
     deinit {
         if let monitor = localKeyMonitor {
             NSEvent.removeMonitor(monitor)
+        }
+        if let obs = inputSourceObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+        }
+    }
+
+    private func installInputSourceObserver() {
+        let notifName = NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: notifName,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                // Only record manual user IME switches (e.g. CapsLock / Ctrl+Space) while stable inside the panel
+                if self.panel.isKeyWindow && !self.isFocusTransitioning {
+                    self.lastPanelSnapshot = InputSourceManager.current()
+                }
+            }
+        }
+    }
+
+    private func captureExternalInputSourceBeforeKey() {
+        guard !panel.isKeyWindow else { return }
+        externalSnapshotBeforeKey = InputSourceManager.current()
+        externalFrontmostPIDBeforeKey = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    private func capturePanelInputSourceBeforeResign() {
+        if !isFocusTransitioning, let cur = InputSourceManager.current() {
+            lastPanelSnapshot = cur
+        }
+        beginFocusTransitionWindow()
+    }
+
+    private func beginFocusTransitionWindow() {
+        isFocusTransitioning = true
+        transitionGeneration &+= 1
+        let gen = transitionGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self, self.transitionGeneration == gen else { return }
+            self.isFocusTransitioning = false
+            if self.panel.isKeyWindow {
+                self.lastPanelSnapshot = InputSourceManager.current()
+            }
         }
     }
 
@@ -73,9 +136,17 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
     public func applyWindowSettings() {
         let settings = appState.settings
         panel.level = .floating
+        panel.allowsKeyStatus = !appState.isCollapsed
         panel.alphaValue = appState.isCollapsed ? 0.96 : CGFloat(settings.windowOpacity)
         // Always keep canJoinAllSpaces + fullScreenAuxiliary so calling the panel never jumps Spaces
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+    }
+
+    public func makePanelKey() {
+        guard !appState.isCollapsed else { return }
+        panel.allowsKeyStatus = true
+        captureExternalInputSourceBeforeKey()
+        panel.makeKeyAndOrderFront(nil)
     }
 
     // MARK: - Show / Hide / Toggle
@@ -98,16 +169,20 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
             return
         }
 
+        captureExternalInputSourceBeforeKey()
         let clamped = clampFrameToScreen(expandedFrame)
         panel.setFrame(clamped, display: true)
+        appState.isCollapsed = false
+        panel.allowsKeyStatus = true
         applyWindowSettings()
         appState.reloadActiveLiveNoteIfModifiedExternally()
         if NSApp.isHidden {
             NSApp.unhideWithoutActivation()
         }
+        // Keep FloatingPanel genuinely non-activating (do NOT call NSApp.activate) so full-screen Spaces
+        // and the frontmost app's HIToolbox TSM Input Method state remain undisturbed.
         panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
         focusEditor()
     }
 
@@ -116,12 +191,15 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
             expandedFrame = panel.frame
             appState.settings.savedWindowFrame = expandedFrame
         }
+        if panel.isKeyWindow {
+            capturePanelInputSourceBeforeResign()
+        }
         appState.flushLiveNoteSync()
         panel.orderOut(nil)
-        // Hiding the accessory app lets macOS hand focus cleanly to the topmost window in the current Space
         if NSApp.isActive {
             NSApp.hide(nil)
         }
+        restoreExternalInputSourceIfNeeded()
     }
 
     // MARK: - Edge Collapse / Expand
@@ -136,6 +214,11 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
 
     public func collapseToEdge() {
         guard !appState.isCollapsed else { return }
+        if panel.isKeyWindow {
+            capturePanelInputSourceBeforeResign()
+        }
+        let snapshotToKeep = externalSnapshotBeforeKey ?? lastPanelSnapshot ?? InputSourceManager.current()
+
         appState.flushLiveNoteSync()
         appState.showQuickSwitcher = false
         expandedFrame = panel.frame
@@ -154,6 +237,7 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
 
         isAnimatingFrame = true
         appState.isCollapsed = true
+        panel.allowsKeyStatus = false
         panel.styleMask.remove(.resizable)
         panel.minSize = NSSize(width: 160, height: 36)
         applyWindowSettings()
@@ -167,17 +251,23 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
                 guard let self else { return }
                 self.isAnimatingFrame = false
                 self.panel.invalidateShadow()
-                // Drop key window status without activating any other app, so the user's current window stays unchanged
-                self.panel.makeFirstResponder(nil)
                 if self.panel.isKeyWindow {
                     self.panel.orderOut(nil)
                     self.panel.orderFront(nil)
+                }
+                if let snap = snapshotToKeep, snap.isInputMethodMode {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                        InputSourceManager.select(id: snap.id)
+                    }
                 }
             }
         })
     }
 
     public func expandFromEdge(focusEditor shouldFocus: Bool) {
+        if shouldFocus {
+            captureExternalInputSourceBeforeKey()
+        }
         if NSApp.isHidden {
             NSApp.unhideWithoutActivation()
         }
@@ -188,6 +278,7 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
 
         isAnimatingFrame = true
         appState.isCollapsed = false
+        panel.allowsKeyStatus = true
         panel.styleMask.insert(.resizable)
         panel.minSize = NSSize(width: 340, height: 280)
         applyWindowSettings()
@@ -203,7 +294,6 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
                 self.panel.invalidateShadow()
                 if shouldFocus {
                     self.panel.makeKeyAndOrderFront(nil)
-                    NSApp.activate(ignoringOtherApps: true)
                     self.focusEditor()
                 }
             }
@@ -214,7 +304,7 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
         NotificationCenter.default.post(name: .focusObsidianFloatEditor, object: nil)
     }
 
-    // MARK: - NSWindowDelegate
+    // MARK: - NSWindowDelegate & IME Restoration
 
     public func windowDidMove(_ notification: Notification) {
         guard !isAnimatingFrame, !appState.isCollapsed else { return }
@@ -229,11 +319,63 @@ public final class FloatingWindowController: NSObject, NSWindowDelegate {
     }
 
     public func windowDidBecomeKey(_ notification: Notification) {
+        beginFocusTransitionWindow()
         appState.reloadActiveLiveNoteIfModifiedExternally()
+
+        // Choose which input source should be active in ObsidianFloat:
+        // 1. If the user currently has a CJK/IME input source (e.g. Simplified Chinese) active right now, keep it.
+        // 2. Otherwise (e.g. user clicked a non-editable browser/Finder area that dropped macOS to ABC),
+        //    restore the input source ObsidianFloat had when the user last typed in it.
+        let desiredSnapshot: InputSourceSnapshot?
+        if let ext = externalSnapshotBeforeKey, ext.isInputMethodMode {
+            desiredSnapshot = ext
+            lastPanelSnapshot = ext
+        } else if let last = lastPanelSnapshot {
+            desiredSnapshot = last
+        } else {
+            desiredSnapshot = externalSnapshotBeforeKey ?? InputSourceManager.current()
+        }
+
+        let targetID = desiredSnapshot?.id
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel.isKeyWindow else { return }
+            if let responderView = self.panel.firstResponder as? NSView {
+                responderView.inputContext?.activate()
+            }
+            if let targetID {
+                InputSourceManager.select(id: targetID)
+            }
+        }
+        if let targetID {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self, self.panel.isKeyWindow else { return }
+                InputSourceManager.select(id: targetID)
+            }
+        }
     }
 
     public func windowDidResignKey(_ notification: Notification) {
         appState.flushLiveNoteSync()
+        restoreExternalInputSourceIfNeeded()
+    }
+
+    private func restoreExternalInputSourceIfNeeded() {
+        // Because FloatingPanel is a .nonactivatingPanel, the underlying app never deactivated and never
+        // receives kEventAppFrontSwitched when focus returns to it—so HIToolbox may leave it stuck in ABC.
+        guard let ext = externalSnapshotBeforeKey, ext.isInputMethodMode else { return }
+        let expectedPID = externalFrontmostPIDBeforeKey
+
+        for delay in [0.03, 0.08] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !self.panel.isKeyWindow else { return }
+                if let expectedPID,
+                   let currentPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                   currentPID != expectedPID {
+                    return
+                }
+                InputSourceManager.select(id: ext.id)
+            }
+        }
     }
 
     private func clampFrameToScreen(_ frame: NSRect) -> NSRect {

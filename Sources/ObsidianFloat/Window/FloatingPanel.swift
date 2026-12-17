@@ -17,6 +17,11 @@ public final class FloatingPanel: NSPanel {
     private var resizeStartFrame: NSRect = .zero
     private var isShowingResizeCursor = false
 
+    /// Disabled while collapsed into the edge capsule so the non-editable pill never steals key focus or resets IME.
+    public var allowsKeyStatus: Bool = true
+    public var onWillAcquireKey: (() -> Void)?
+    public var onWillResignKey: (() -> Void)?
+
     public init(contentRect: NSRect) {
         super.init(
             contentRect: contentRect,
@@ -28,8 +33,10 @@ public final class FloatingPanel: NSPanel {
         isFloatingPanel = true
         isReleasedWhenClosed = false
         level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         hidesOnDeactivate = false
+        // Only become key when clicking a text input (FloatNSTextView / PanelSearchNSTextField) or explicitly requested,
+        // preventing window drags, resizes, or button clicks from stealing key focus and disrupting the active app's IME.
         becomesKeyOnlyIfNeeded = true
         isOpaque = false
         backgroundColor = .clear
@@ -42,8 +49,58 @@ public final class FloatingPanel: NSPanel {
         minSize = NSSize(width: 340, height: 280)
     }
 
-    public override var canBecomeKey: Bool { true }
+    public override var canBecomeKey: Bool { allowsKeyStatus }
     public override var canBecomeMain: Bool { false }
+
+    public func prepareToAcquireKey() {
+        if !isKeyWindow {
+            onWillAcquireKey?()
+        }
+    }
+
+    public override func resignKey() {
+        if isKeyWindow {
+            onWillResignKey?()
+        }
+        super.resignKey()
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) {
+            return true
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
+            switch chars {
+            case "v":
+                if sendActionToFirstResponder(#selector(NSText.paste(_:))) { return true }
+            case "c":
+                if sendActionToFirstResponder(#selector(NSText.copy(_:))) { return true }
+            case "x":
+                if sendActionToFirstResponder(#selector(NSText.cut(_:))) { return true }
+            case "a":
+                if sendActionToFirstResponder(#selector(NSText.selectAll(_:))) { return true }
+            case "z":
+                if sendActionToFirstResponder(Selector(("undo:"))) { return true }
+            default:
+                break
+            }
+        } else if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "z" {
+            if sendActionToFirstResponder(Selector(("redo:"))) { return true }
+        }
+        return false
+    }
+
+    private func sendActionToFirstResponder(_ action: Selector) -> Bool {
+        var responder: NSResponder? = firstResponder
+        while let current = responder {
+            if current.responds(to: action) {
+                return NSApp.sendAction(action, to: current, from: self)
+            }
+            responder = current.nextResponder
+        }
+        return false
+    }
 
     public override func sendEvent(_ event: NSEvent) {
         guard styleMask.contains(.resizable) else {
@@ -77,6 +134,9 @@ public final class FloatingPanel: NSPanel {
                 cursor(for: edge).set()
                 isShowingResizeCursor = true
                 return
+            }
+            if !isKeyWindow && allowsKeyStatus {
+                onWillAcquireKey?()
             }
             super.sendEvent(event)
 

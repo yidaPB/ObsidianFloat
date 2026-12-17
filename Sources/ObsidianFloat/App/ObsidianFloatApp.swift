@@ -49,6 +49,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.onOpenSettingsRequested = { [weak self] in
             self?.openSettingsWindow()
         }
+        state.onMakePanelKeyRequested = { [weak self] in
+            self?.windowController.makePanelKey()
+        }
 
         setupStatusItem()
         registerGlobalHotkey()

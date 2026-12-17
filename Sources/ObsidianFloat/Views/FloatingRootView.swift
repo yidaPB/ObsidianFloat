@@ -152,6 +152,8 @@ struct FloatingRootView: View {
                     ForEach(EditorMode.allCases) { mode in
                         Button {
                             appState.switchMode(to: mode)
+                            appState.onMakePanelKeyRequested?()
+                            NotificationCenter.default.post(name: .focusObsidianFloatEditor, object: nil)
                         } label: {
                             Text(mode.label)
                                 .font(.system(size: 11.5, weight: settings.editorMode == mode ? .semibold : .regular))
@@ -376,10 +378,18 @@ struct FloatingRootView: View {
         HStack(spacing: 8) {
             if settings.editorMode == .quickCapture {
                 Menu {
-                    Picker("写入目标", selection: $settings.captureTarget) {
-                        ForEach(CaptureTarget.allCases) { t in
-                            Text(t == .dailyNote ? "今日日记 (\(appState.dailyNotePreviewName()))" : "收集箱 (\(settings.inboxRelativePath))")
-                                .tag(t)
+                    ForEach(CaptureTarget.allCases) { t in
+                        Button {
+                            settings.captureTarget = t
+                        } label: {
+                            let labelText = t == .dailyNote
+                                ? "今日日记 (\(appState.dailyNotePreviewName()))"
+                                : "收集箱 (\(settings.inboxRelativePath))"
+                            if settings.captureTarget == t {
+                                Label(labelText, systemImage: "checkmark")
+                            } else {
+                                Text(labelText)
+                            }
                         }
                     }
                 } label: {

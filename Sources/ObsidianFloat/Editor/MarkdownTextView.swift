@@ -844,6 +844,17 @@ final class FloatNSTextView: NSTextView {
     }
 
     override var mouseDownCanMoveWindow: Bool { false }
+    override var needsPanelToBecomeKey: Bool { true }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if let panel = window as? FloatingPanel, !panel.isKeyWindow {
+            panel.prepareToAcquireKey()
+            panel.makeKeyAndOrderFront(nil)
+        }
+        super.mouseDown(with: event)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -865,6 +876,9 @@ final class FloatNSTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "v" {
             paste(nil)
